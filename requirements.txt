@@ -1,0 +1,4 @@
+gpiozero>=2.0
+adafruit-blinka>=8.0
+adafruit-circuitpython-ads1x15>=3.4
+adafruit-circuitpython-bme280>=2.6

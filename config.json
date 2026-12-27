@@ -1,0 +1,60 @@
+{
+  "state_file": "state.json",
+  "hardware": {
+    "adc_address": "0x48",
+    "bme280_address": "0x76",
+    "pump_gpio": 5,
+    "valve_gpio": {
+      "north_bed": 6,
+      "south_bed": 13
+    },
+    "rain_gpio": 17,
+    "tank_low_gpio": 27,
+    "flow_gpio": 22,
+    "relay_active_low": true,
+    "flow_pulses_per_litre": 450,
+    "simulation_flow_lpm": 4.0
+  },
+  "control": {
+    "sample_seconds": 30,
+    "soak_seconds": 900,
+    "max_pulse_seconds": 180,
+    "no_flow_seconds": 6,
+    "valve_settle_seconds": 0.5,
+    "simulation_time_scale": 5
+  },
+  "zones": [
+    {
+      "id": "north_bed",
+      "soil_sensors": [
+        {"channel": 0, "dry_voltage": 2.70, "wet_voltage": 1.20},
+        {"channel": 1, "dry_voltage": 2.68, "wet_voltage": 1.18}
+      ],
+      "start_pct": 32,
+      "stop_pct": 44,
+      "minimum_valid_sensors": 2,
+      "dry_votes_needed": 2,
+      "litres_per_pct": 0.12,
+      "minimum_pulse_litres": 0.25,
+      "maximum_pulse_litres": 1.4,
+      "maximum_litres_per_day": 18,
+      "simulation_start_pct": 27
+    },
+    {
+      "id": "south_bed",
+      "soil_sensors": [
+        {"channel": 2, "dry_voltage": 2.72, "wet_voltage": 1.22},
+        {"channel": 3, "dry_voltage": 2.69, "wet_voltage": 1.19}
+      ],
+      "start_pct": 32,
+      "stop_pct": 44,
+      "minimum_valid_sensors": 2,
+      "dry_votes_needed": 2,
+      "litres_per_pct": 0.12,
+      "minimum_pulse_litres": 0.25,
+      "maximum_pulse_litres": 1.4,
+      "maximum_litres_per_day": 18,
+      "simulation_start_pct": 39
+    }
+  ]
+}
