@@ -12,11 +12,14 @@ import json
 import logging
 import os
 import random
+import signal
 import statistics
 import threading
 import time
 from datetime import date
 from pathlib import Path
+
+import advisor
 
 
 LOG = logging.getLogger("farm")
@@ -191,9 +194,10 @@ class FarmController:
         self.hw = hardware
         self.control = config["control"]
         self.state_path = state_path
-        self.last_watered = {zone["id"]: 0.0 for zone in config["zones"]}
+        self.last_watered = {zone["id"]: float("-inf") for zone in config["zones"]}
         self.usage = self._load_usage()
         self.faulted_zones = set()
+        self.use_ai = False
 
     def _load_usage(self):
         today = date.today().isoformat()
@@ -228,6 +232,9 @@ class FarmController:
         for sensor in zone["soil_sensors"]:
             try:
                 voltage = self.hw.soil_voltage(sensor["channel"])
+                low, high = sorted((sensor["dry_voltage"], sensor["wet_voltage"]))
+                if not low - 0.25 <= voltage <= high + 0.25:
+                    raise ValueError(f"{voltage:.2f} V is outside calibration")
                 readings.append(
                     self._moisture_pct(voltage, sensor["dry_voltage"], sensor["wet_voltage"])
                 )
@@ -258,9 +265,11 @@ class FarmController:
             while True:
                 now = time.monotonic()
                 if self.hw.is_tank_low():
-                    raise RuntimeError("tank low switch activated")
+                    LOG.warning("Tank low: pulse stopped")
+                    break
                 if self.hw.is_raining():
-                    raise RuntimeError("rain detected during watering")
+                    LOG.info("Rain: pulse stopped")
+                    break
                 pulses = self.hw.flow_pulses()
                 if pulses != previous_pulses:
                     last_pulse_at = now
@@ -280,17 +289,21 @@ class FarmController:
             self.hw.stop_pump()
             self.hw.close_valve(zone_id)
 
-        delivered_pulses = max(0, self.hw.flow_pulses() - start_pulses)
-        delivered_litres = delivered_pulses / pulses_per_litre
-        if delivered_litres > 0:
-            self.usage["litres"][zone_id] = round(self._used_today(zone_id) + delivered_litres, 3)
-            self._save_usage()
-            self.last_watered[zone_id] = time.monotonic()
-            LOG.info("%s delivered %.2f L (today %.2f L)", zone_id, delivered_litres, self._used_today(zone_id))
-        if zone_id not in self.faulted_zones and delivered_litres == 0:
-            LOG.warning("%s pulse ended without measured water; no volume recorded", zone_id)
+            delivered_pulses = max(0, self.hw.flow_pulses() - start_pulses)
+            delivered_litres = delivered_pulses / pulses_per_litre
+            if delivered_litres > 0:
+                self.usage["litres"][zone_id] = round(self._used_today(zone_id) + delivered_litres, 3)
+                self._save_usage()
+                self.last_watered[zone_id] = time.monotonic()
+                LOG.info("%s delivered %.2f L (today %.2f L)", zone_id, delivered_litres, self._used_today(zone_id))
+            if zone_id not in self.faulted_zones and delivered_litres == 0:
+                LOG.warning("%s pulse ended without measured water; no volume recorded", zone_id)
+
 
     def step(self):
+        today = date.today().isoformat()
+        if self.usage["date"] != today:
+            self.usage = {"date": today, "litres": {}}
         env = self.hw.environment()
         if env:
             LOG.info("air %.1f C, RH %.0f%%", env["temperature_c"], env["humidity_pct"])
@@ -331,6 +344,15 @@ class FarmController:
             if target < zone["minimum_pulse_litres"]:
                 LOG.warning("%s daily water budget exhausted", zone_id)
                 continue
+            if self.use_ai and mean_pct > self.control.get("critical_pct", 26):
+                factor, reason = advisor.water_factor({
+                    "moisture_pct": round(mean_pct, 1), "start_pct": zone["start_pct"],
+                    "planned_litres": round(target, 2), **env})
+                LOG.info("%s AI factor %.2f: %s", zone_id, factor, reason)
+                target *= factor
+                if target < zone["minimum_pulse_litres"]:
+                    self.last_watered[zone_id] = time.monotonic()  # wait before asking again
+                    continue
             LOG.info("%s needs a %.2f L pulse", zone_id, target)
             self._water_zone(zone, target)
             break  # One shared pump: serve at most one zone per control pass.
@@ -355,7 +377,10 @@ def main():
     parser.add_argument("--simulate", action="store_true", help="run safe software-only simulation")
     parser.add_argument("--cycles", type=int, default=0, help="stop after N control passes; 0 runs forever")
     parser.add_argument("--state", type=Path, help="override persistent daily-water state file")
+    parser.add_argument("--ai", action="store_true", help="let Groq reduce or skip pulses")
     args = parser.parse_args()
+    # "systemctl stop" must switch outputs off like Ctrl+C does
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config = load_config(args.config)
     state_path = args.state or Path(config.get("state_file", "state.json"))
@@ -365,6 +390,7 @@ def main():
     hardware = SimHardware(config) if args.simulate else PiHardware(config)
     controller = FarmController(config, hardware, state_path)
     LOG.info("controller started in %s mode; state=%s", "simulation" if args.simulate else "hardware", state_path)
+    controller.use_ai = args.ai
     count = 0
     try:
         while args.cycles == 0 or count < args.cycles:
